@@ -40,8 +40,8 @@ var CSV_HEADER = "采集日期,酒店,入住日期,离店日期,筛选条件,房
 
 function pad(n) { return n < 10 ? "0" + n : String(n); }
 
-function localDate(offset) {
-    var d = new Date();
+function localDate(offset, reference) {
+    var d = reference ? new Date(reference.getTime()) : new Date();
     d.setDate(d.getDate() + offset);
     return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
 }
@@ -145,15 +145,17 @@ function sanitize(name) {
     return name.replace(/[\/\\:*?"<>|\r\n]/g, "_");
 }
 
-function captureFor(name, date) {
+function captureFor(name) {
     var img = captureScreen();
     if (!img) throw new Error("截图失败");
+    var collectedAt = new Date();
     try {
         if (CONFIG.saveScreenshots) {
-            var path = SHOT_DIR + "/" + date + "_" + new Date().getTime() + "_" + sanitize(name) + ".jpg";
+            var path = SHOT_DIR + "/" + localDate(0, collectedAt) + "_" +
+                collectedAt.getTime() + "_" + sanitize(name) + ".jpg";
             if (!images.save(img, path, "jpg", 80)) throw new Error("截图保存失败");
         }
-        return images.toBase64(img, "jpg", 80);
+        return { base64: images.toBase64(img, "jpg", 80), collectedAt: collectedAt };
     } finally {
         img.recycle();
     }
@@ -257,7 +259,7 @@ function yesterdayPrice(date, hotel) {
 function notifyAll(title, lines) {
     var content = title + "\n" + lines.join("\n");
     log(content);
-    if (CONFIG.wecomWebhook) {
+    if (/^https:\/\//i.test(CONFIG.wecomWebhook)) {
         try {
             var res = http.postJson(CONFIG.wecomWebhook, {
                 msgtype: "text", text: { content: content }
@@ -285,14 +287,17 @@ function main() {
         if (!requestScreenCapture(false)) throw new Error("截图权限获取失败，请手动授权后重试");
         if (!gotoFavorites()) throw new Error("未能进入或确认收藏列表，请检查携程界面");
         if (!files.exists(CSV_PATH)) files.write(CSV_PATH, CSV_HEADER);
-        var date = localDate(0), yesterday = localDate(-1), report = [], alerts = [], errors = [];
+        var report = [], alerts = [], errors = [];
         for (var i = 0; i < CONFIG.hotels.length; i++) {
             var name = CONFIG.hotels[i];
             try {
                 if (!openHotel(name)) {
                     errors.push(name + "：收藏列表中未找到");
                 } else {
-                    var rooms = aiRecognize(captureFor(name, date), name);
+                    var shot = captureFor(name);
+                    var date = localDate(0, shot.collectedAt);
+                    var yesterday = localDate(-1, shot.collectedAt);
+                    var rooms = aiRecognize(shot.base64, name);
                     var old = yesterdayPrice(yesterday, name);
                     for (var r = 0; r < rooms.length; r++) appendCsv(date, name, rooms[r]);
                     var current = rooms[0].price;
@@ -329,4 +334,5 @@ try {
     main();
 } catch (e) {
     toastLog("监控失败：" + (e.message || String(e)));
+    notifyAll("携程监控失败", ["启动失败或运行中断，请在设备上查看日志"]);
 }
