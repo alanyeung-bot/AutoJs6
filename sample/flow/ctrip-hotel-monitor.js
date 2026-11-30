@@ -4,6 +4,8 @@
  * 使用前：启用无障碍服务，安装并登录携程旅行，解锁屏幕并允许截图；填写下面的配置。
  * 先在携程手动设置入住/离店日期、入住人数、房间数等筛选条件，并确保各酒店使用相同条件。
  * 脚本不会修改这些条件；每次运行前请核对。入住日期变化时须同步修改配置。
+ * 酒店详情截图必须同时显示酒店全称、完整的入住/离店日期（含年份）及房型价格，
+ * 否则脚本会跳过该酒店，避免比较错误的数据。
  * 保持手机联网、允许后台运行。首次截图权限对话框请手动选择整个屏幕并授权。
  *
  * 截图会发送给配置的 AI 服务商，可能包含个人信息；请确认其隐私政策并妥善保管密钥、
@@ -157,12 +159,12 @@ function captureFor(name, date) {
     }
 }
 
-function aiRecognize(base64) {
+function aiRecognize(base64, hotel) {
     var prompt = "这是携程酒店详情页截图。仅输出 JSON："
-        + '{"check_in":"YYYY-MM-DD或null","check_out":"YYYY-MM-DD或null",'
+        + '{"hotel":"酒店全称或null","check_in":"YYYY-MM-DD或null","check_out":"YYYY-MM-DD或null",'
         + '"rooms":[{"room_type":"房型","price":每晚人民币价格数字,"cancel_policy":"取消政策或null"}]}。'
         + "只提取截图中明确可见的每晚价格，不要推测、计算总价或编造年份和日期；"
-        + "无法确认完整日期或价格则填 null。最多提取3个房型。";
+        + "无法确认酒店全称、完整日期或价格则填 null。最多提取3个房型。";
     var response;
     try {
         response = http.postJson(CONFIG.ai.url, {
@@ -187,6 +189,9 @@ function aiRecognize(base64) {
         data = JSON.parse(match[0]);
     } catch (e) {
         throw new Error("AI 返回的内容不是有效 JSON");
+    }
+    if (typeof data.hotel !== "string" || data.hotel.trim() !== hotel.trim()) {
+        throw new Error("截图中酒店名称无法确认或与收藏名称不符");
     }
     if (data.check_in !== CONFIG.checkIn || data.check_out !== CONFIG.checkOut) {
         throw new Error("截图中入住/离店日期无法确认或与配置不符");
@@ -231,7 +236,7 @@ function parseCsvLine(line) {
 
 function appendCsv(date, hotel, room) {
     var row = [date, hotel, CONFIG.checkIn, CONFIG.checkOut, CONFIG.scenario,
-        room.room_type, room.price, room.cancel_policy];
+        room.room_type, room.price, typeof room.cancel_policy === "string" ? room.cancel_policy : ""];
     files.append(CSV_PATH, row.map(csvField).join(",") + "\n");
 }
 
@@ -287,7 +292,7 @@ function main() {
                 if (!openHotel(name)) {
                     errors.push(name + "：收藏列表中未找到");
                 } else {
-                    var rooms = aiRecognize(captureFor(name, date));
+                    var rooms = aiRecognize(captureFor(name, date), name);
                     var old = yesterdayPrice(yesterday, name);
                     for (var r = 0; r < rooms.length; r++) appendCsv(date, name, rooms[r]);
                     var current = rooms[0].price;
